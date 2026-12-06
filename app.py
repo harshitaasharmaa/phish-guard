@@ -1,268 +1,376 @@
-"""PhishGuard - Flask Backend Application.
+"""PhishGuard Flask application.
 
-Step 4: Backend development for AI/ML-Based Phishing Website Detection.
-
-Endpoints:
-- GET  /health   : Health-check verifying service status and model loading.
-- POST /predict  : Accepts JSON with a URL, validates it, extracts available lexical
-                   features, audits coverage against the 30 required model features,
-                   and safely refuses prediction with a clear explanation if feature
-                   extraction is incomplete. Can also accept full 30-feature payloads.
-
-Educational / Prototype Boundary Notice:
-This project is an academic prototype demonstrating machine learning pipeline principles.
-It is NOT a production-ready security perimeter.
+The URL-only Random Forest model is used for URL scans. DNS and HTTP checks
+are kept separate from the ML result. This is an academic prototype, not a
+production security product.
 """
-
 from pathlib import Path
-import sys
+import ipaddress
 import joblib
 import pandas as pd
-from flask import Flask, jsonify, request, render_template
+from flask import Flask, jsonify, render_template, request
 
 import url_feature_extractor as ufe
+from message_analyzer import analyze_message
+from qr_analyzer import decode_qr
 
-# Paths & Global State
 BASE_DIR = Path(__file__).resolve().parent
 MODELS_DIR = BASE_DIR / "models"
-METADATA_FILE = MODELS_DIR / "model_metadata.joblib"
-MODEL_FILE = MODELS_DIR / "phishing_rf_model.joblib"
+
+URL_MODEL_PATH = MODELS_DIR / "phishing_url_only_model.joblib"
+URL_METADATA_PATH = MODELS_DIR / "url_only_model_metadata.joblib"
+
+FULL_MODEL_PATH = MODELS_DIR / "phishing_rf_model.joblib"
+FULL_METADATA_PATH = MODELS_DIR / "model_metadata.joblib"
 
 app = Flask(__name__)
 
-# Load model and metadata
-model = None
-metadata = None
-expected_features = []
-labels_map = {-1: "Phishing", 1: "Legitimate"}
-
-try:
-    if METADATA_FILE.exists():
-        metadata = joblib.load(METADATA_FILE)
-        model = metadata.get("model")
-        expected_features = metadata.get("feature_names", [])
-        labels_map = metadata.get("labels", labels_map)
-        print(f"[INIT] Model & metadata loaded successfully. Features required: {len(expected_features)}")
-    elif MODEL_FILE.exists():
-        model = joblib.load(MODEL_FILE)
-        print("[INIT] Model loaded directly from model file.")
-    else:
-        print("[WARNING] Model artifacts not found. Run train_model.py first.")
-except Exception as exc:
-    print(f"[FATAL ERROR] Failed to load model artifact: {exc}")
-
-# Load the URL-only model
-URL_MODEL_FILE = MODELS_DIR / "phishing_url_only_model.joblib"
-URL_METADATA_FILE = MODELS_DIR / "url_only_model_metadata.joblib"
-
 url_model = None
-url_metadata = None
+url_metadata = {}
+full_model = None
+full_metadata = {}
+url_feature_names = [
+    "having_ip_address",
+    "url_length",
+    "shortining_service",
+    "having_at_symbol",
+    "double_slash_redirecting",
+    "prefix_suffix",
+    "having_sub_domain",
+    "https_token",
+]
+full_feature_names = []
+
+
+def load_artifact(metadata_path, model_path):
+    """Load a model from metadata first, then from a standalone model file."""
+    metadata = {}
+    loaded_model = None
+
+    if metadata_path.exists():
+        metadata = joblib.load(metadata_path)
+        if isinstance(metadata, dict):
+            loaded_model = metadata.get("model")
+
+    if loaded_model is None and model_path.exists():
+        loaded_model = joblib.load(model_path)
+
+    return loaded_model, metadata
+
 
 try:
-    if URL_METADATA_FILE.exists():
-        url_metadata = joblib.load(URL_METADATA_FILE)
-        url_model = url_metadata.get("model")
-    elif URL_MODEL_FILE.exists():
-        url_model = joblib.load(URL_MODEL_FILE)
-    print("[INIT] URL-only model loaded." if url_model is not None else "[WARNING] URL-only model not loaded.")
+    url_model, url_metadata = load_artifact(URL_METADATA_PATH, URL_MODEL_PATH)
+    if url_model is not None:
+        names = url_metadata.get("feature_names") if isinstance(url_metadata, dict) else None
+        if names:
+            url_feature_names = list(names)
+        elif hasattr(url_model, "feature_names_in_"):
+            url_feature_names = list(url_model.feature_names_in_)
+        print(f"[INIT] URL-only model loaded ({len(url_feature_names)} features).")
+    else:
+        print("[WARNING] URL-only model not found. URL scanning is unavailable.")
 except Exception as exc:
-    print(f"[WARNING] URL-only model loading failed: {exc}")
+    url_model = None
+    print(f"[ERROR] Could not load URL-only model: {exc}")
+
+try:
+    full_model, full_metadata = load_artifact(FULL_METADATA_PATH, FULL_MODEL_PATH)
+    if full_model is not None:
+        names = full_metadata.get("feature_names") if isinstance(full_metadata, dict) else None
+        if names:
+            full_feature_names = list(names)
+        elif hasattr(full_model, "feature_names_in_"):
+            full_feature_names = list(full_model.feature_names_in_)
+        print(f"[INIT] 30-feature model loaded ({len(full_feature_names)} features).")
+except Exception as exc:
+    full_model = None
+    print(f"[WARNING] 30-feature model could not be loaded: {exc}")
 
 
-@app.route("/", methods=["GET"])
+def make_indicator_list(features):
+    """Convert URL feature values into short, user-readable warning signs."""
+    descriptions = {
+        "having_ip_address": "The address uses an IP address instead of a domain name.",
+        "shortining_service": "The address uses a URL-shortening service.",
+        "having_at_symbol": "The address contains an @ symbol.",
+        "double_slash_redirecting": "The address contains an unusual double-slash pattern.",
+        "prefix_suffix": "The domain contains a hyphen.",
+        "https_token": "The hostname contains the text 'https' in an unusual position.",
+    }
+    indicators = []
+
+    for key, description in descriptions.items():
+        if features.get(key) == -1:
+            indicators.append(description)
+
+    if features.get("url_length") == -1:
+        indicators.append("The URL is unusually long.")
+
+    if features.get("having_sub_domain") == -1:
+        indicators.append("The address contains several subdomain levels.")
+    elif features.get("having_sub_domain") == 0:
+        indicators.append("The address has more subdomain levels than usual.")
+
+    return indicators
+
+
+@app.get("/")
 def index():
-    """Render the PhishGuard frontend dashboard."""
     return render_template("index.html")
 
 
-@app.route("/health", methods=["GET"])
+@app.get("/health")
 def health():
-    """Service health and model status check."""
-    is_ready = model is not None and len(expected_features) == 30
-    response = {
-        "status": "healthy" if is_ready else "degraded",
-        "service": "PhishGuard AI Phishing Detection API",
-        "version": "1.0.0-prototype",
-        "model_loaded": model is not None,
-        "model_type": type(model).__name__ if model else None,
-        "features_required_count": len(expected_features),
-        "disclaimer": "Academic prototype for research/education. Not a production security gateway."
-    }
-    status_code = 200 if is_ready else 503
-    return jsonify(response), status_code
+    """The URL-only model is the required model for the public URL scanner."""
+    ready = url_model is not None
+    return jsonify({
+        "status": "healthy" if ready else "degraded",
+        "service": "PhishGuard",
+        "model_loaded": ready,
+        "model_type": type(url_model).__name__ if ready else None,
+        "features_required_count": len(url_feature_names) if ready else 0,
+        "message": "URL scanner is ready." if ready else "URL-only model files are missing."
+    }), (200 if ready else 503)
 
 
-@app.route("/predict", methods=["POST"])
+@app.post("/predict")
 def predict():
-    """Predict phishing vs legitimate website.
-
-    Expects JSON body:
-    1. Either `{"url": "https://example.com"}`:
-       Extracts lexical features, compares against the 30 required model features,
-       and safely refuses to predict if external/DOM features are missing (Requirement 6).
-    2. Or `{"features": { ... 30 feature key-value pairs ... }}`:
-       Executes model inference when all 30 features are explicitly supplied.
-    """
-    if model is None:
-        return jsonify({
-            "error": "Model not initialized",
-            "message": "The Random Forest model is not currently loaded on the server."
-        }), 503
-
-    # Ensure JSON payload
     if not request.is_json:
         return jsonify({
-            "error": "Invalid Content-Type",
-            "message": "Request body must be valid JSON with Content-Type: application/json."
+            "status": "error",
+            "error": "Invalid request",
+            "message": "Send the URL as JSON."
         }), 400
 
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return jsonify({
-            "error": "Invalid JSON format",
-            "message": "Request payload must be a JSON object."
+            "status": "error",
+            "error": "Invalid request",
+            "message": "The request body must be a JSON object."
         }), 400
 
-    # Path A: User submitted a raw URL
-    if "url" in data:
-        raw_url = data.get("url")
-        is_valid, err_msg, parsed = ufe.validate_url(raw_url)
-        if not is_valid:
-            return jsonify({
-                "error": "Invalid URL",
-                "message": err_msg,
-                "input_received": raw_url
-            }), 400
+    raw_url = data.get("url")
+    is_valid, error_message, parsed = ufe.validate_url(raw_url)
 
-        # Extract available lexical features (strictly from URL string)
-        try:
-            extracted_features = ufe.extract_lexical_features(raw_url)
-        except Exception as exc:
-            return jsonify({
-                "error": "Feature extraction failure",
-                "message": str(exc)
-            }), 400
-
-                # Predict using the URL-only model and its 8 trained features
-        if url_model is None:
-            return jsonify({
-                "error": "URL model not initialized",
-                "message": "The URL-only model could not be loaded."
-            }), 503
-
-        url_feature_names = url_metadata.get(
-            "feature_names", list(extracted_features.keys())
-        ) if url_metadata else list(extracted_features.keys())
-
-        missing = [
-            name for name in url_feature_names
-            if name not in extracted_features
-        ]
-
-        if missing:
-            return jsonify({
-                "error": "Missing URL features",
-                "missing_features": missing
-            }), 422
-
-        X_url = pd.DataFrame([{
-            name: extracted_features[name]
-            for name in url_feature_names
-        }])
-
-        pred = int(url_model.predict(X_url)[0])
-        probabilities = url_model.predict_proba(X_url)[0]
-        class_indices = {
-            cls: idx for idx, cls in enumerate(url_model.classes_)
-        }
-
-        prob_phishing = float(probabilities[class_indices[-1]])
-        prob_legitimate = float(probabilities[class_indices[1]])
-
+    if not is_valid:
         return jsonify({
-            "status": "success",
-            "prediction": pred,
-            "label": "Phishing" if pred == -1 else "Legitimate",
-            "confidence": round(
-                max(prob_phishing, prob_legitimate) * 100, 2
-            ),
-            "probabilities": {
-                "phishing": round(prob_phishing, 4),
-                "legitimate": round(prob_legitimate, 4)
-            },
-            "features_used_count": len(url_feature_names),
-            "notice": (
-                "Educational URL-only estimate; not a definitive "
-                "security verdict."
-            )
-        }), 200
+            "status": "invalid_url",
+            "error": "Invalid URL",
+            "message": error_message
+        }), 400
 
-    # Path B: User submitted a complete 30-feature vector
-    elif "features" in data:
-        features_dict = data.get("features")
-        if not isinstance(features_dict, dict):
-            return jsonify({
-                "error": "Invalid features format",
-                "message": "'features' must be an object with feature-name to value mappings."
-            }), 400
-
-        # Verify all 30 features are present
-        missing = [f for f in expected_features if f not in features_dict]
-        if missing:
-            return jsonify({
-                "error": "Missing required features",
-                "missing_count": len(missing),
-                "missing_features": missing
-            }), 400
-
-        # Construct single-row DataFrame in exact column order
-        ordered_row = {f: [features_dict[f]] for f in expected_features}
-        X_infer = pd.DataFrame(ordered_row)
-
-        pred = int(model.predict(X_infer)[0])
-        probabilities = model.predict_proba(X_infer)[0]
-        # model.classes_ order
-        class_indices = {cls: idx for idx, cls in enumerate(model.classes_)}
-
-        prob_phishing = float(probabilities[class_indices[-1]])
-        prob_legitimate = float(probabilities[class_indices[1]])
-
-        label_str = "Phishing" if pred == -1 else "Legitimate"
-
+    if url_model is None:
         return jsonify({
-            "status": "success",
-            "prediction": pred,
-            "label": label_str,
-            "confidence": round(max(prob_phishing, prob_legitimate) * 100, 2),
-            "probabilities": {
-                "phishing": round(prob_phishing, 4),
-                "legitimate": round(prob_legitimate, 4)
-            },
-            "features_used_count": len(expected_features)
-        }), 200
+            "status": "model_unavailable",
+            "error": "Model unavailable",
+            "message": "The URL-only model could not be loaded. Check the models folder."
+        }), 503
 
+    # Step 1: Verify the hostname before asking the ML model to classify the URL.
+    dns_check = ufe.check_domain_dns(raw_url)
+
+    if dns_check["exists"] is False and dns_check["checked"]:
+        return jsonify({
+            "status": "domain_unresolved",
+            "error": "Website domain could not be found",
+            "message": "This hostname did not return a DNS address. Check the spelling or try another URL.",
+            "dns_check": dns_check
+        }), 422
+
+    if dns_check["exists"] is None:
+        return jsonify({
+            "status": "dns_unavailable",
+            "error": "Could not verify the domain",
+            "message": dns_check["message"],
+            "dns_check": dns_check
+        }), 503
+
+    # Step 2: A DNS record exists. Check whether the web server responds.
+    availability_check = ufe.check_url_availability(raw_url)
+
+    # Step 3: Extract exactly the eight URL-only features used to train the model.
+    try:
+        extracted = ufe.extract_lexical_features(raw_url)
+    except ValueError as exc:
+        return jsonify({
+            "status": "invalid_url",
+            "error": "Invalid URL",
+            "message": str(exc)
+        }), 400
+
+    missing = [name for name in url_feature_names if name not in extracted]
+    if missing:
+        return jsonify({
+            "status": "model_feature_mismatch",
+            "error": "Model feature mismatch",
+            "message": "The loaded model expects features that the URL extractor does not provide.",
+            "missing_features": missing
+        }), 500
+
+    row = {name: [extracted[name]] for name in url_feature_names}
+    X = pd.DataFrame(row, columns=url_feature_names)
+
+    try:
+        prediction = int(url_model.predict(X)[0])
+    except Exception as exc:
+        app.logger.exception("Prediction failed")
+        return jsonify({
+            "status": "prediction_error",
+            "error": "Prediction failed",
+            "message": "The model could not analyze this URL."
+        }), 500
+
+    indicators = make_indicator_list(extracted)
+
+    # Do not present Random Forest probabilities as calibrated confidence.
+    # Combine the classifier output with visible lexical warning signs.
+    if prediction == -1:
+        result = "Potential Phishing"
+        risk_level = "High"
+        summary = "The model identified this URL as potentially related to phishing."
+    elif indicators:
+        result = "Suspicious"
+        risk_level = "Medium"
+        summary = "The model did not classify this URL as phishing, but some URL warning signs were detected."
     else:
+        result = "Likely Legitimate"
+        risk_level = "Low"
+        summary = "No strong phishing signals were detected in the URL structure."
+
+    return jsonify({
+        "status": "success",
+        "result": result,
+        "risk_level": risk_level,
+        "summary": summary,
+        "prediction": prediction,
+        "dns_check": dns_check,
+        "availability_check": availability_check,
+        "suspicious_indicators": indicators,
+        "notice": "A low-risk result does not guarantee that a website is safe."
+    }), 200
+
+def scan_url_using_existing_scanner(url):
+    """Reuse the existing /predict logic without changing it."""
+    with app.test_request_context(
+        "/predict",
+        method="POST",
+        json={"url": url}
+    ):
+        response = app.make_response(predict())
+        return response.get_json(), response.status_code
+
+
+@app.post("/analyze-message")
+def analyze_message_route():
+    if not request.is_json:
         return jsonify({
-            "error": "Missing required field",
-            "message": "Request JSON must contain either a 'url' string or a 30-item 'features' object."
+            "status": "error",
+            "message": "Send the message as JSON."
         }), 400
+
+    data = request.get_json(silent=True)
+
+    if not isinstance(data, dict):
+        return jsonify({
+            "status": "error",
+            "message": "Invalid request body."
+        }), 400
+
+    analysis = analyze_message(data.get("message", ""))
+
+    if analysis["status"] != "success":
+        return jsonify(analysis), 400
+
+    url_results = []
+
+    # Scan at most three extracted URLs through the existing scanner.
+    for url in analysis["urls"][:3]:
+        scan_result, status_code = scan_url_using_existing_scanner(url)
+
+        url_results.append({
+            "url": url,
+            "http_status": status_code,
+            "scan_result": scan_result
+        })
+
+    return jsonify({
+        "status": "success",
+        "message_analysis": analysis,
+        "url_scan_results": url_results
+    }), 200
+
+
+@app.post("/analyze-qr")
+def analyze_qr_route():
+    uploaded_file = request.files.get("image")
+
+    if uploaded_file is None:
+        return jsonify({
+            "status": "error",
+            "message": "Please upload a QR code image."
+        }), 400
+
+    if not uploaded_file.filename:
+        return jsonify({
+            "status": "error",
+            "message": "No image selected."
+        }), 400
+
+    if not uploaded_file.content_type or not uploaded_file.content_type.startswith("image/"):
+        return jsonify({
+            "status": "error",
+            "message": "Please upload a valid image file."
+        }), 400
+
+    if request.content_length and request.content_length > 5 * 1024 * 1024:
+        return jsonify({
+            "status": "error",
+            "message": "Image size must be 5 MB or less."
+        }), 413
+
+    decoded = decode_qr(uploaded_file.read())
+
+    if decoded["status"] != "success":
+        return jsonify(decoded), 400
+
+    qr_content = decoded["decoded_data"]
+
+    # Only scan QR contents that contain a valid URL.
+    is_valid, error_message, parsed = ufe.validate_url(qr_content)
+
+    if not is_valid:
+        return jsonify({
+            "status": "invalid_qr_content",
+            "message": "The QR code does not contain a valid website URL.",
+            "decoded_data": qr_content
+        }), 422
+
+    scan_result, status_code = scan_url_using_existing_scanner(qr_content)
+
+    return jsonify({
+        "status": "success",
+        "message": "QR code decoded. Its URL was checked by PhishGuard.",
+        "decoded_url": qr_content,
+        "url_scan_result": scan_result
+    }), status_code
 
 
 @app.errorhandler(404)
-def not_found(e):
-    return jsonify({"error": "Not Found", "message": "The requested endpoint does not exist."}), 404
+def not_found(_error):
+    return jsonify({"error": "Not found", "message": "The requested page does not exist."}), 404
 
 
 @app.errorhandler(405)
-def method_not_allowed(e):
-    return jsonify({"error": "Method Not Allowed", "message": "HTTP method not supported for this endpoint."}), 405
+def method_not_allowed(_error):
+    return jsonify({"error": "Method not allowed", "message": "This request method is not supported."}), 405
 
 
 @app.errorhandler(500)
-def server_error(e):
-    return jsonify({"error": "Internal Server Error", "message": "An unexpected server error occurred."}), 500
+def server_error(_error):
+    return jsonify({"error": "Server error", "message": "An unexpected server error occurred."}), 500
 
 
 if __name__ == "__main__":
-    print("[SERVER] Starting PhishGuard backend service on http://127.0.0.1:5000")
+    print("[SERVER] PhishGuard running at http://127.0.0.1:5000")
     app.run(host="127.0.0.1", port=5000, debug=False)

@@ -941,3 +941,108 @@ body {
         grid-template-columns: 1fr;
     }
 }
+
+
+/* PhishGuard simplified scan result */
+.result-card {
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-card);
+    border-radius: var(--radius-md);
+    padding: 1.5rem;
+}
+.result-card.low { border-left: 4px solid var(--success); }
+.result-card.medium { border-left: 4px solid var(--warning); }
+.result-card.high { border-left: 4px solid var(--danger); }
+.result-kicker {
+    display: block;
+    color: var(--text-muted);
+    font-size: .75rem;
+    text-transform: uppercase;
+    letter-spacing: .08em;
+    font-weight: 700;
+}
+.result-main h3 { margin: .35rem 0 .6rem; font-size: 1.45rem; color: #fff; }
+.result-main p { color: var(--text-secondary); margin: .8rem 0; }
+.risk-pill {
+    display: inline-block;
+    border-radius: 999px;
+    padding: .2rem .7rem;
+    font-size: .78rem;
+    font-weight: 700;
+}
+.risk-pill.low { color: var(--success); background: var(--success-bg); }
+.risk-pill.medium { color: var(--warning); background: var(--warning-bg); }
+.risk-pill.high { color: var(--danger); background: var(--danger-bg); }
+.scanned-url {
+    color: var(--accent-cyan);
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    border-radius: 6px;
+    padding: .65rem .8rem;
+    overflow-wrap: anywhere;
+    font-family: var(--font-mono);
+    font-size: .8rem;
+}
+.result-checks {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: .8rem;
+    margin: 1rem 0;
+}
+.result-checks div {
+    display: flex;
+    flex-direction: column;
+    gap: .2rem;
+    padding: .8rem;
+    background: var(--bg-card);
+    border: 1px solid var(--border-subtle);
+    border-radius: 8px;
+}
+.result-checks span, .result-muted { color: var(--text-muted); font-size: .8rem; }
+.result-checks strong { color: var(--text-primary); font-size: .9rem; }
+.result-warning { margin-top: 1rem; }
+.result-warning h4 { color: var(--text-primary); margin-bottom: .45rem; }
+.result-indicators { padding-left: 1.2rem; color: var(--text-secondary); }
+.result-indicators li { margin: .3rem 0; }
+.result-disclaimer {
+    margin-top: 1rem;
+    padding-top: .8rem;
+    border-top: 1px solid var(--border-subtle);
+    color: var(--text-muted);
+    font-size: .78rem;
+}
+@media (max-width: 600px) {
+    .result-checks { grid-template-columns: 1fr; }
+}
+
+/* Additional PhishGuard tools */
+
+#additional-tools form {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    margin-top: 16px;
+}
+
+#additional-tools input[type="file"],
+#additional-tools textarea {
+    width: 100%;
+    padding: 12px;
+    border: 1px solid #d1d5db;
+    border-radius: 8px;
+    font: inherit;
+}
+
+#additional-tools textarea {
+    resize: vertical;
+}
+
+#additional-tools .btn-primary {
+    align-self: flex-start;
+    cursor: pointer;
+}
+
+#additional-tools .btn-primary:disabled {
+    opacity: 0.6;
+    cursor: wait;
+}
