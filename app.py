@@ -188,6 +188,21 @@ def predict():
 
     # Step 2: A DNS record exists. Check whether the web server responds.
     availability_check = ufe.check_url_availability(raw_url)
+        # Stop analysis if the server responded with no usable website.
+    if (
+    availability_check.get("checked") is not True
+    or availability_check.get("exists") is not True
+):
+        return jsonify({
+          "status": "website_unavailable",
+"result": "Website Unavailable / Unverified",
+"risk_level": "Unknown",
+"summary": availability_check.get("message", "A usable website could not be verified."), 
+            "dns_check": dns_check,
+            "availability_check": availability_check,
+            "suspicious_indicators": [],
+            "notice": "Phishing prediction was not performed because the website could not be verified."
+        }), 422
 
     # Step 3: Extract exactly the eight URL-only features used to train the model.
     try:

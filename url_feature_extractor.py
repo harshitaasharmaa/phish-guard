@@ -198,11 +198,22 @@ def _public_hostname(host):
     return True
 
 
+
+
 def check_url_availability(url_string, timeout=6):
-    """Check whether a public web server responds; 404 still means the server exists."""
+    """Verify whether a usable public website can be reached."""
+
+    import re
+
     valid, message, parsed = validate_url(url_string)
+
     if not valid:
-        return {"checked": False, "exists": None, "status_code": None, "message": message}
+        return {
+            "checked": False,
+            "exists": None,
+            "status_code": None,
+            "message": message
+        }
 
     host = parsed.hostname
     public_target = _public_hostname(host)
@@ -220,44 +231,122 @@ def check_url_availability(url_string, timeout=6):
             "checked": False,
             "exists": None,
             "status_code": None,
-            "message": "The hostname could not be resolved for the website connection."
+            "message": "The hostname could not be resolved."
         }
+
+    response = None
 
     try:
         response = requests.get(
             parsed.geturl(),
             timeout=timeout,
             allow_redirects=False,
-            stream=True,
-            headers={"User-Agent": "PhishGuard-Academic-Scanner/1.0"}
+            headers={
+                "User-Agent": "PhishGuard-Academic-Scanner/1.0"
+            }
         )
-        status = response.status_code
-        response.close()
 
+        status = response.status_code
+        content_type = response.headers.get("Content-Type", "").lower()
+        page_text = response.text[:100000].lower()
+
+        # A redirect is not sufficient proof of a usable webpage.
         if status in (301, 302, 303, 307, 308):
-            message = "The web server responded with a redirect."
-        elif status in (404, 410):
-            message = "The web server responded, but this particular page was not found."
-        else:
-            message = f"The web server responded with HTTP status {status}."
+            return {
+                "checked": False,
+                "exists": None,
+                "status_code": status,
+                "message": "The server redirected the request. The final webpage could not be verified."
+            }
+
+        # The requested page does not exist.
+        if status in (404, 410):
+            return {
+                "checked": True,
+                "exists": False,
+                "status_code": status,
+                "message": "The requested webpage was not found."
+            }
+
+        # Server-side errors or access restrictions are inconclusive.
+        if status >= 400:
+            return {
+                "checked": False,
+                "exists": None,
+                "status_code": status,
+                "message": "The server returned an HTTP error. A usable webpage could not be verified."
+            }
+
+        # Remove HTML tags and normalize visible text.
+        visible_text = re.sub(r"<[^>]+>", " ", page_text)
+        visible_text = re.sub(r"\s+", " ", visible_text).strip()
+
+        # Common parked-domain indicators.
+        parked_phrases = (
+            "domain may be for sale",
+            "domain maybe for sale",
+            "domain is for sale",
+            "this domain is for sale",
+            "buy this domain",
+            "domain parking",
+            "parked free",
+            "this domain has expired"
+        )
+
+        if any(phrase in visible_text for phrase in parked_phrases):
+            return {
+                "checked": True,
+                "exists": False,
+                "status_code": status,
+                "message": "The domain appears to be parked. No active website was verified."
+            }
+
+        # Detect empty or unusable responses.
+        if status == 204 or not page_text.strip():
+            return {
+                "checked": False,
+                "exists": None,
+                "status_code": status,
+                "message": "The server responded, but returned no usable webpage content."
+            }
+
+        # Only accept successful webpage-like responses.
+        webpage_type = (
+            "text/html",
+            "application/xhtml+xml"
+        )
+
+        if not any(item in content_type for item in webpage_type):
+            return {
+                "checked": False,
+                "exists": None,
+                "status_code": status,
+                "message": "The server responded, but a usable webpage could not be confirmed."
+            }
 
         return {
             "checked": True,
             "exists": True,
             "status_code": status,
-            "message": message
+            "message": "A webpage responded successfully and passed basic availability checks."
         }
+
     except requests.exceptions.Timeout:
         return {
             "checked": False,
             "exists": None,
             "status_code": None,
-            "message": "The website did not respond before the connection timed out."
+            "message": "The website connection timed out. Availability could not be verified."
         }
+
     except requests.exceptions.RequestException:
         return {
             "checked": False,
             "exists": None,
             "status_code": None,
-            "message": "A web server response could not be confirmed."
+            "message": "The website could not be reached. Availability could not be verified."
         }
+
+    finally:
+        if response is not None:
+            response.close()

@@ -256,13 +256,18 @@ document.addEventListener("DOMContentLoaded", () => {
                     data.message || "No DNS address record was found for this hostname."
                 );
             } else if (data.status === "dns_unavailable") {
-                renderVerificationFailure(
-                    "Could not verify the domain",
-                    data.message || "DNS verification is temporarily unavailable. Please try again."
-                );
-            } else {
-                showError(data.error || "Scan could not be completed", data.message || "Please check the URL and try again.");
-            }
+    renderVerificationFailure(
+        "Could not verify the domain",
+        data.message || "DNS verification is temporarily unavailable. Please try again."
+    );
+} else if (data.status === "website_unavailable") {
+    renderVerificationFailure(
+        "Website Not Available",
+        data.availability_check?.message || data.summary || "No active website could be verified."
+    );
+} else {
+    showError(data.error || "Scan could not be completed", data.message || "Please check the URL and try again.");
+}
         } catch (_error) {
             showError("Connection error", "PhishGuard could not communicate with the backend. Make sure the Flask server is running.");
         } finally {
